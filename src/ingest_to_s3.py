@@ -108,8 +108,9 @@ def run_ingestion() -> None:
             totals[table_name] += row_count
             counts_str.append(f"{table_name}={row_count}")
 
-        print(f"Lote {year}-{month} ({start_date} a {end_date}): " + ", ".join(counts_str))
-
+        summary = ", ".join(counts_str)
+        print(f"Lote {year}-{month} ({start_date} a {end_date}): {summary}")
+        
     elapsed = time.perf_counter() - start_time
     print("\nTotales ingestados en la ventana de 6 meses:")
     for table_name, total in totals.items():
