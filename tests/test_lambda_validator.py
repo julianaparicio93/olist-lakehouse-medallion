@@ -6,10 +6,24 @@ from src import lambda_validator
 from src.lambda_validator import (
     QUARANTINE_BUCKET,
     RAW_BUCKET,
-    REQUIRED_COLUMNS,
     build_s3_event,
     validate_csv_bytes,
 )
+
+# Contrato independiente esperado para los CSV de Olist (desacoplado de src/)
+ORDERS_CONTRACT_COLS = [
+    "order_id",
+    "customer_id",
+    "order_status",
+    "order_purchase_timestamp",
+]
+ORDER_ITEMS_CONTRACT_COLS = [
+    "order_id",
+    "order_item_id",
+    "product_id",
+    "price",
+    "freight_value",
+]
 
 
 def _make_csv_bytes(columns: list[str], rows: list[list[str]]) -> bytes:
@@ -36,8 +50,13 @@ def mock_s3(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_validate_csv_bytes_valid_orders() -> None:
-    cols = sorted(REQUIRED_COLUMNS["orders"])
-    raw = _make_csv_bytes(cols, [["v1"] * len(cols), ["v2"] * len(cols)])
+    raw = _make_csv_bytes(
+        ORDERS_CONTRACT_COLS,
+        [
+            ["v1"] * len(ORDERS_CONTRACT_COLS),
+            ["v2"] * len(ORDERS_CONTRACT_COLS),
+        ],
+    )
 
     is_valid, reason, row_count = validate_csv_bytes(raw, "orders")
 
@@ -63,17 +82,17 @@ def test_validate_csv_bytes_invalid_utf8() -> None:
 
 
 def test_validate_csv_bytes_header_only_zero_rows() -> None:
-    cols = sorted(REQUIRED_COLUMNS["orders"])
-    raw = _make_csv_bytes(cols, [])
+    raw = _make_csv_bytes(ORDERS_CONTRACT_COLS, [])
 
-    is_valid, _, row_count = validate_csv_bytes(raw, "orders")
+    is_valid, reason, row_count = validate_csv_bytes(raw, "orders")
 
     assert is_valid is False
+    assert reason == "no_data_rows"
     assert row_count == 0
 
 
 def test_validate_csv_bytes_missing_required_column() -> None:
-    cols = [c for c in sorted(REQUIRED_COLUMNS["order_items"]) if c != "price"]
+    cols = [c for c in ORDER_ITEMS_CONTRACT_COLS if c != "price"]
     raw = _make_csv_bytes(cols, [["v1"] * len(cols)])
 
     is_valid, reason, _ = validate_csv_bytes(raw, "order_items")
@@ -93,8 +112,7 @@ def test_validate_csv_bytes_unknown_table() -> None:
 
 def test_lambda_handler_keeps_valid_file_in_raw(mock_s3) -> None:
     key = "orders/year=2018/month=01/orders.csv"
-    cols = sorted(REQUIRED_COLUMNS["orders"])
-    raw = _make_csv_bytes(cols, [["v1"] * len(cols)])
+    raw = _make_csv_bytes(ORDERS_CONTRACT_COLS, [["v1"] * len(ORDERS_CONTRACT_COLS)])
     mock_s3.put_object(Bucket=RAW_BUCKET, Key=key, Body=raw)
 
     response = lambda_validator.lambda_handler(build_s3_event(RAW_BUCKET, key))
@@ -113,7 +131,7 @@ def test_lambda_handler_keeps_valid_file_in_raw(mock_s3) -> None:
 
 def test_lambda_handler_routes_broken_file_to_quarantine(mock_s3) -> None:
     key = "order_items/year=2018/month=01/order_items.csv"
-    cols = [c for c in sorted(REQUIRED_COLUMNS["order_items"]) if c != "price"]
+    cols = [c for c in ORDER_ITEMS_CONTRACT_COLS if c != "price"]
     raw = _make_csv_bytes(cols, [["v1"] * len(cols)])
     mock_s3.put_object(Bucket=RAW_BUCKET, Key=key, Body=raw)
 

@@ -1,12 +1,12 @@
 # Olist E-Commerce Lakehouse (Medallion Architecture)
 
-[![CI](https://github.com/TU_USUARIO_GITHUB/olist-lakehouse-medallion/actions/workflows/ci.yml/badge.svg)](https://github.com/TU_USUARIO_GITHUB/olist-lakehouse-medallion/actions/workflows/ci.yml)
+[![CI](https://github.com/julianaparicio93/olist-lakehouse-medallion/actions/workflows/ci.yml/badge.svg)](https://github.com/julianaparicio93/olist-lakehouse-medallion/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Databricks](https://img.shields.io/badge/Databricks-Serverless-FF3621?logo=databricks&logoColor=white)
 ![Delta Lake](https://img.shields.io/badge/Delta%20Lake-ACID%20%7C%20SCD2%20%7C%20Liquid%20Clustering-00ADD8)
 ![Ruff](https://img.shields.io/badge/Linter-Ruff-D7FF64?logo=ruff&logoColor=black)
 
-End-to-end **Medallion Lakehouse** built on the Brazilian E-Commerce Public Dataset by **Olist** (Jan–Jun 2018 slice), covering local AWS S3 + Lambda ingestion/validation (emulated via `moto` & `boto3`), PySpark & Delta Lake transformations on **Databricks Serverless**, a **Kimball star schema** with penny-exact financial reconciliation, **ACID SCD Type 2**, **Liquid Clustering / Z-ORDER** benchmarking, and automated **GitHub Actions CI**.
+End-to-end **Medallion Lakehouse** built on the Brazilian E-Commerce Public Dataset by **Olist** (Jan–Jun 2018 slice), covering local AWS S3 + Lambda ingestion/validation (emulated via `moto` & `boto3`), PySpark & Delta Lake transformations on **Databricks Serverless**, a **Kimball star schema** with penny-exact financial reconciliation, **ACID SCD Type 2**, **Liquid Clustering / Z-ORDER** benchmarking, **Databricks Jobs** workflow orchestration, and automated **GitHub Actions CI**.
 
 ---
 
@@ -30,8 +30,9 @@ flowchart LR
         H --> I
     end
 
-    subgraph Quality["3. CI/CD & Automated Testing"]
-        J["GitHub Actions CI<br/>ruff + pytest (10/10)"]
+    subgraph Orchestration_CI["3. Orchestration & CI/CD"]
+        K["Databricks Jobs DAG<br/>workflows/olist_lakehouse_job.json<br/>(04 -> 05 -> 06 Serverless)"] --> F
+        J["GitHub Actions CI<br/>ruff + pytest (10/10)<br/>Regression Gate Verified"]
     end
 ```
 
@@ -47,7 +48,8 @@ flowchart LR
 | **Executive Data Marts**                    | Window functions (`LAG` MoM growth, `rowsBetween` Pareto ABC, continuous `year*12+month` cohorts)                                     | `100%` reconciled to Core; **17 Tier A categories (23.3%) drive 79.33% of GMV**; regional SLA gap exposed (`Sudeste 11.3d / 92.61%` vs. `Norte 25.8d / 85.15%`)                                                  |
 | **ACID SCD Type 2**                         | `SHA-256` attribute hashing (`attr_hash`) + single-transaction **Staged Union `MERGE INTO`** + `RESTORE TABLE`                        | Detected **`4` real relocations** in Jun 2018 (`40,284` active / `40,288` total); **100% idempotent retry** (`0` updated / `0` inserted); `SP -> RJ` test rolled back to `v2`                                    |
 | **Delta Optimization & Maintenance**        | Controlled Small Files lab (`OPTIMIZE ZORDER BY`), production **Liquid Clustering (`CLUSTER BY`)**, `ANALYZE TABLE`, `VACUUM DRY RUN` | Lab: **`12 -> 1` file (-91.7%)**, **`-17.2%` storage** via columnar compression; `gold_dim_customers_scd2`: **`3 -> 1` file (-66.7%, -10.1% size)**; `VACUUM DRY RUN` flagged `8` expired Silver files (>7 days) |
-| **Testing & CI/CD**                         | `pyproject.toml`, `pytest` + `moto` unit/integration suite, `ruff` linting, GitHub Actions PR gate                                    | **`10/10` automated tests passing** on every push and Pull Request                                                                                                                                               |
+| **Workflow Orchestration**                  | 3-task sequential **Databricks Jobs** Serverless DAG (`04 -> 05 -> 06`) versioned as JSON (`Workflow-as-Code`)                        | Full Gold + Maintenance run in **`4m 10s`** (`1,505,925` rows read, `145,360` written, `46` queries, `3s` orchestration overhead)                                                                                |
+| **Testing & CI/CD**                         | `pyproject.toml`, decoupled schema-contract `pytest` + `moto` suite, `ruff` linting, GitHub Actions PR gate                           | **`10/10` tests passing**; **CI Regression Gate Test** verified red PR block (`4 failed, 6 passed` in `1.45s`) after hardening tautological schema tests                                                         |
 
 ---
 
@@ -84,6 +86,7 @@ flowchart LR
 3. **Single-Transaction Staged Union `MERGE` for SCD Type 2:** Duplicating changed records with `merge_key = NULL` inside a staged view allows Delta Lake to expire old versions (`UPDATE`) and insert new active versions (`INSERT`) atomically in one `MERGE INTO` operation—avoiding partial-failure corruption.
 4. **Liquid Clustering Data-Skipping Constraint (`BOOLEAN`):** Attempting `CLUSTER BY (is_current, customer_unique_id)` on `gold_dim_customers_scd2` raised `DELTA_CLUSTERING_COLUMNS_DATATYPE_NOT_SUPPORTED` because Delta Lake does not collect min/max data-skipping stats on `BOOLEAN` columns. Switching to `(customer_unique_id, effective_from)` resolved the issue and directly accelerates both SCD2 `MERGE` lookups and point-in-time joins.
 5. **Safe `VACUUM DRY RUN` Governance:** Rather than forcing `RETAIN 0 HOURS` (which risks breaking concurrent readers and Time Travel), explicit retention policies (`30 days` log / `7 days` deleted files) were set via `TBLPROPERTIES` and audited with `VACUUM DRY RUN`.
+6. **Decoupled Gold Orchestration & Non-Tautological Contract Tests:** Orchestrating `04 -> 05 -> 06` as a dedicated Gold serving/maintenance DAG mirrors production separation from incremental Bronze/Silver ingestion (Auto Loader / CDC). During CI regression testing, injecting a schema-contract drift exposed a tautological test that imported `REQUIRED_COLUMNS` from `src/`; decoupling expected CSV columns inside `tests/test_lambda_validator.py` ensured schema drift is caught immediately in CI.
 
 ---
 
@@ -107,7 +110,9 @@ olist-lakehouse-medallion/
 │   └── lambda_validator.py                           # Event-driven schema & quality validator
 ├── tests/
 │   ├── test_ingest_to_s3.py                          # S3 ingestion unit & integration tests (moto)
-│   └── test_lambda_validator.py                      # Lambda validator tests (moto)
+│   └── test_lambda_validator.py                      # Decoupled schema-contract & Lambda tests (moto)
+├── workflows/
+│   └── olist_lakehouse_job.json                      # Databricks Jobs 3-task Serverless DAG (Workflow-as-Code)
 ├── .gitignore
 ├── BITACORA.md                                       # Day-by-day engineering decision log (Spanish)
 ├── pyproject.toml                                    # Project metadata, pytest & ruff configuration
@@ -121,7 +126,7 @@ olist-lakehouse-medallion/
 
 ```bash
 # 1. Clone and create virtual environment
-git clone [https://github.com/TU_USUARIO_GITHUB/olist-lakehouse-medallion.git](https://github.com/TU_USUARIO_GITHUB/olist-lakehouse-medallion.git)
+git clone [https://github.com/julianaparicio93/olist-lakehouse-medallion.git](https://github.com/julianaparicio93/olist-lakehouse-medallion.git)
 cd olist-lakehouse-medallion
 python -m venv .venv
 
@@ -145,4 +150,4 @@ pytest -v
 
 ## Engineering Journal
 
-Full daily notes, architectural trade-offs, encountered errors, and raw measured benchmarks from Day 0 to Day 10 are documented in [`BITACORA.md`](BITACORA.md).
+Full daily notes, architectural trade-offs, encountered errors, and raw measured benchmarks from Day 0 to Day 11 are documented in [`BITACORA.md`](BITACORA.md).
