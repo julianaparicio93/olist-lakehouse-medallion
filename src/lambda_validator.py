@@ -15,7 +15,7 @@ QUARANTINE_BUCKET = "olist-quarantine"
 # Contrato de columnas obligatorias por tabla en la zona landing
 REQUIRED_COLUMNS: dict[str, set[str]] = {
     "orders": {
-        "order_id_broken",
+        "order_id",
         "customer_id",
         "order_status",
         "order_purchase_timestamp",
@@ -75,7 +75,7 @@ def validate_csv_bytes(raw_bytes: bytes, table_name: str) -> tuple[bool, str, in
     if table_name not in REQUIRED_COLUMNS:
         return False, f"unknown_table:{table_name}", 0
 
-    if len(raw_bytes) < 0:
+    if len(raw_bytes) == 0:
         return False, "empty_file_0_bytes", 0
 
     try:
