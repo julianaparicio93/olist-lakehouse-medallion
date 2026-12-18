@@ -1,6 +1,7 @@
 {
   "name": "olist_lakehouse_gold_pipeline",
   "email_notifications": {
+    "on_failure": ["${workspace.current_user.userName}"],
     "no_alert_for_skipped_runs": false
   },
   "webhook_notifications": {},
