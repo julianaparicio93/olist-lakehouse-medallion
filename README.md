@@ -1,12 +1,13 @@
 # Olist E-Commerce Lakehouse (Medallion Architecture)
 
 [![CI](https://github.com/julianaparicio93/olist-lakehouse-medallion/actions/workflows/ci.yml/badge.svg)](https://github.com/julianaparicio93/olist-lakehouse-medallion/actions/workflows/ci.yml)
+[![CD](https://github.com/julianaparicio93/olist-lakehouse-medallion/actions/workflows/cd.yml/badge.svg)](https://github.com/julianaparicio93/olist-lakehouse-medallion/actions/workflows/cd.yml)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![Databricks](https://img.shields.io/badge/Databricks-Serverless-FF3621?logo=databricks&logoColor=white)
 ![Delta Lake](https://img.shields.io/badge/Delta%20Lake-ACID%20%7C%20SCD2%20%7C%20Liquid%20Clustering-00ADD8)
 ![Ruff](https://img.shields.io/badge/Linter-Ruff-D7FF64?logo=ruff&logoColor=black)
 
-End-to-end **Medallion Lakehouse** built on the Brazilian E-Commerce Public Dataset by **Olist** (Jan–Jun 2018 slice), covering local AWS S3 + Lambda ingestion/validation (emulated via `moto` & `boto3`), PySpark & Delta Lake transformations on **Databricks Serverless**, a **Kimball star schema** with penny-exact financial reconciliation, **ACID SCD Type 2**, **Liquid Clustering / Z-ORDER** benchmarking, **Databricks Jobs** workflow orchestration, and automated **GitHub Actions CI**.
+End-to-end **Medallion Lakehouse** built on the Brazilian E-Commerce Public Dataset by **Olist** (Jan–Jun 2018 slice), covering local AWS S3 + Lambda ingestion/validation (emulated via `moto` & `boto3`), PySpark & Delta Lake transformations on **Databricks Serverless**, a **Kimball star schema** with penny-exact financial reconciliation, **ACID SCD Type 2**, **Liquid Clustering / Z-ORDER** benchmarking, **Databricks Jobs** workflow orchestration with `on_failure` alerting, and automated **GitHub Actions CI/CD** deploying directly to Databricks.
 
 ---
 
@@ -30,9 +31,9 @@ flowchart LR
         H --> I
     end
 
-    subgraph Orchestration_CI["3. Orchestration & CI/CD"]
-        K["Databricks Jobs DAG<br/>workflows/olist_lakehouse_job.json<br/>(04 -> 05 -> 06 Serverless)"] --> F
-        J["GitHub Actions CI<br/>ruff + pytest (10/10)<br/>Regression Gate Verified"]
+    subgraph Orchestration_CICD["3. Orchestration & CI/CD"]
+        J["GitHub Actions CI/CD<br/>ruff + pytest (10/10)<br/>Auto-Deploy via Databricks CLI"] --> K["Databricks Jobs DAG<br/>workflows/olist_lakehouse_job.json<br/>(04 -> 05 -> 06 Serverless + Alerts)"]
+        K --> F
     end
 ```
 
@@ -40,16 +41,16 @@ flowchart LR
 
 ## Key Engineering Highlights & Measured Results
 
-| Area                                        | Implementation                                                                                                                        | Measured Outcome                                                                                                                                                                                                 |
-| :------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Silver Data Quality & Incremental Loads** | Strong typing, deduplication, quarantine routing, Delta `MERGE INTO`, and Time Travel validation                                      | `41,184` valid orders (`3` invalid orders quarantined), `47,075` items, `41,187` customer profiles; verified idempotent incremental `MERGE`                                                                      |
-| **Gold Star Schema (Kimball)**              | Dual fact tables (`order` + `order_item` grains) + 3 dimensions using deterministic `xxhash64()` surrogate keys (`BIGINT`)            | Built 5 tables in `19.89 s`; **7/7 FK checks (`left_anti == 0`)**; **penny-exact reconciliation** (`GMV R$ 5,635,226.36` + `Freight R$ 945,738.95` = `R$ 6,580,965.31`)                                          |
-| **Orphan & Deduplication Audits**           | `INNER JOIN` item filtering against Silver orders, `LEFT JOIN` order preservation, `customer_unique_id` consolidation                 | Excluded `3` quarantined-order items (`47,072` Gold items), preserved `138` zero-item/canceled orders, consolidated `903` repeat profiles (`40,284` unique customers)                                            |
-| **Executive Data Marts**                    | Window functions (`LAG` MoM growth, `rowsBetween` Pareto ABC, continuous `year*12+month` cohorts)                                     | `100%` reconciled to Core; **17 Tier A categories (23.3%) drive 79.33% of GMV**; regional SLA gap exposed (`Sudeste 11.3d / 92.61%` vs. `Norte 25.8d / 85.15%`)                                                  |
-| **ACID SCD Type 2**                         | `SHA-256` attribute hashing (`attr_hash`) + single-transaction **Staged Union `MERGE INTO`** + `RESTORE TABLE`                        | Detected **`4` real relocations** in Jun 2018 (`40,284` active / `40,288` total); **100% idempotent retry** (`0` updated / `0` inserted); `SP -> RJ` test rolled back to `v2`                                    |
-| **Delta Optimization & Maintenance**        | Controlled Small Files lab (`OPTIMIZE ZORDER BY`), production **Liquid Clustering (`CLUSTER BY`)**, `ANALYZE TABLE`, `VACUUM DRY RUN` | Lab: **`12 -> 1` file (-91.7%)**, **`-17.2%` storage** via columnar compression; `gold_dim_customers_scd2`: **`3 -> 1` file (-66.7%, -10.1% size)**; `VACUUM DRY RUN` flagged `8` expired Silver files (>7 days) |
-| **Workflow Orchestration**                  | 3-task sequential **Databricks Jobs** Serverless DAG (`04 -> 05 -> 06`) versioned as JSON (`Workflow-as-Code`)                        | Full Gold + Maintenance run in **`4m 10s`** (`1,505,925` rows read, `145,360` written, `46` queries, `3s` orchestration overhead)                                                                                |
-| **Testing & CI/CD**                         | `pyproject.toml`, decoupled schema-contract `pytest` + `moto` suite, `ruff` linting, GitHub Actions PR gate                           | **`10/10` tests passing**; **CI Regression Gate Test** verified red PR block (`4 failed, 6 passed` in `1.45s`) after hardening tautological schema tests                                                         |
+| Area                                        | Implementation                                                                                                                                                   | Measured Outcome                                                                                                                                                                                                 |
+| :------------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Silver Data Quality & Incremental Loads** | Strong typing, deduplication, quarantine routing, Delta `MERGE INTO`, and Time Travel validation                                                                 | `41,184` valid orders (`3` invalid orders quarantined), `47,075` items, `41,187` customer profiles; verified idempotent incremental `MERGE`                                                                      |
+| **Gold Star Schema (Kimball)**              | Dual fact tables (`order` + `order_item` grains) + 3 dimensions using deterministic `xxhash64()` surrogate keys (`BIGINT`)                                       | Built 5 tables in `19.89 s`; **7/7 FK checks (`left_anti == 0`)**; **penny-exact reconciliation** (`GMV R$ 5,635,226.36` + `Freight R$ 945,738.95` = `R$ 6,580,965.31`)                                          |
+| **Orphan & Deduplication Audits**           | `INNER JOIN` item filtering against Silver orders, `LEFT JOIN` order preservation, `customer_unique_id` consolidation                                            | Excluded `3` quarantined-order items (`47,072` Gold items), preserved `138` zero-item/canceled orders, consolidated `903` repeat profiles (`40,284` unique customers)                                            |
+| **Executive Data Marts**                    | Window functions (`LAG` MoM growth, `rowsBetween` Pareto ABC, continuous `year*12+month` cohorts)                                                                | `100%` reconciled to Core; **17 Tier A categories (23.3%) drive 79.33% of GMV**; regional SLA gap exposed (`Sudeste 11.3d / 92.61%` vs. `Norte 25.8d / 85.15%`)                                                  |
+| **ACID SCD Type 2**                         | `SHA-256` attribute hashing (`attr_hash`) + single-transaction **Staged Union `MERGE INTO`** + `RESTORE TABLE`                                                   | Detected **`4` real relocations** in Jun 2018 (`40,284` active / `40,288` total); **100% idempotent retry** (`0` updated / `0` inserted); `SP -> RJ` test rolled back to `v2`                                    |
+| **Delta Optimization & Maintenance**        | Controlled Small Files lab (`OPTIMIZE ZORDER BY`), production **Liquid Clustering (`CLUSTER BY`)**, `ANALYZE TABLE`, `VACUUM DRY RUN`                            | Lab: **`12 -> 1` file (-91.7%)**, **`-17.2%` storage** via columnar compression; `gold_dim_customers_scd2`: **`3 -> 1` file (-66.7%, -10.1% size)**; `VACUUM DRY RUN` flagged `8` expired Silver files (>7 days) |
+| **Workflow Orchestration**                  | 3-task sequential **Databricks Jobs** Serverless DAG (`04 -> 05 -> 06`) versioned as JSON (`Workflow-as-Code`) with `on_failure` email alerts                    | Full Gold + Maintenance run in **`4m 10s`** (`1,505,925` rows read, `145,360` written, `46` queries, `3s` orchestration overhead)                                                                                |
+| **Testing & CI/CD**                         | GitHub Actions **CI** (`ruff` + decoupled `pytest`/`moto` PR gate) & **CD** (`Databricks CLI` auto-deploy of notebooks + Job DAG on merge to `main` via Secrets) | **`10/10` tests passing**; **CI Regression Gate** verified red PR block (`4 failed, 6 passed` in `1.45s`); **end-to-end CD deploy verified green** on Ubuntu Linux                                               |
 
 ---
 
@@ -87,6 +88,7 @@ flowchart LR
 4. **Liquid Clustering Data-Skipping Constraint (`BOOLEAN`):** Attempting `CLUSTER BY (is_current, customer_unique_id)` on `gold_dim_customers_scd2` raised `DELTA_CLUSTERING_COLUMNS_DATATYPE_NOT_SUPPORTED` because Delta Lake does not collect min/max data-skipping stats on `BOOLEAN` columns. Switching to `(customer_unique_id, effective_from)` resolved the issue and directly accelerates both SCD2 `MERGE` lookups and point-in-time joins.
 5. **Safe `VACUUM DRY RUN` Governance:** Rather than forcing `RETAIN 0 HOURS` (which risks breaking concurrent readers and Time Travel), explicit retention policies (`30 days` log / `7 days` deleted files) were set via `TBLPROPERTIES` and audited with `VACUUM DRY RUN`.
 6. **Decoupled Gold Orchestration & Non-Tautological Contract Tests:** Orchestrating `04 -> 05 -> 06` as a dedicated Gold serving/maintenance DAG mirrors production separation from incremental Bronze/Silver ingestion (Auto Loader / CDC). During CI regression testing, injecting a schema-contract drift exposed a tautological test that imported `REQUIRED_COLUMNS` from `src/`; decoupling expected CSV columns inside `tests/test_lambda_validator.py` ensured schema drift is caught immediately in CI.
+7. **Automated CD Without Hardcoded Secrets & Cross-Platform Portability:** Deploying notebooks (`databricks workspace import`) and updating the Job DAG (`databricks jobs reset`) on every merge to `main` via GitHub Secrets eliminates manual workspace drift while keeping credentials and emails out of Git. Running `requirements.txt` on Linux runners also surfaced two Windows portability traps—an exclusive `pywin32` pin and PowerShell `UTF-16 LE` encoding—resolved with PEP 508 platform markers (`; sys_platform == "win32"`) and UTF-8 normalization.
 
 ---
 
@@ -96,7 +98,8 @@ flowchart LR
 olist-lakehouse-medallion/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml                                    # Automated ruff lint + pytest CI gate
+│       ├── ci.yml                                    # Automated ruff lint + pytest CI gate on PRs & pushes
+│       └── cd.yml                                    # Automated Databricks CLI deploy (notebooks + Job DAG) on main
 ├── notebooks/
 │   ├── 01_bronze_ingestion.ipynb                     # Bronze layer raw Delta ingestion
 │   ├── 02_silver_transformation.ipynb                # Silver typing, dedup, checks & quarantine
@@ -116,7 +119,7 @@ olist-lakehouse-medallion/
 ├── .gitignore
 ├── BITACORA.md                                       # Day-by-day engineering decision log (Spanish)
 ├── pyproject.toml                                    # Project metadata, pytest & ruff configuration
-├── requirements.txt                                  # Pinned Python dependencies
+├── requirements.txt                                  # Cross-platform UTF-8 pinned Python dependencies
 └── README.md
 ```
 
@@ -144,10 +147,10 @@ ruff check src/ tests/
 pytest -v
 ```
 
-> **Note on Databricks Notebooks:** Notebooks `01` through `06` run on **Databricks Free Edition (Serverless)** using Unity Catalog tables under `<current_catalog>.olist_lakehouse`. Every Gold and Optimization notebook includes self-contained `assert` gates for uniqueness, referential integrity, reconciliation, and idempotency.
+> **Note on Databricks Notebooks & CD:** Notebooks `01` through `06` run on **Databricks Free Edition (Serverless)** using Unity Catalog tables under `<current_catalog>.olist_lakehouse`. Every Gold and Optimization notebook includes self-contained `assert` gates for uniqueness, referential integrity, reconciliation, and idempotency. To enable automated CD in a fork, configure `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_USER`, and `DATABRICKS_JOB_ID` under **Settings → Secrets and variables → Actions**.
 
 ---
 
 ## Engineering Journal
 
-Full daily notes, architectural trade-offs, encountered errors, and raw measured benchmarks from Day 0 to Day 11 are documented in [`BITACORA.md`](BITACORA.md).
+Full daily notes, architectural trade-offs, encountered errors, and raw measured benchmarks from Day 0 to Day 11 (`v1.2.0`) are documented in [`BITACORA.md`](BITACORA.md).
