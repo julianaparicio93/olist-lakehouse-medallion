@@ -1,0 +1,97 @@
+name: CD - Deploy to Databricks
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: databricks-cd-main
+  cancel-in-progress: false
+
+jobs:
+  quality-gate:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Ruff linter
+        run: ruff check src/ tests/
+
+      - name: Run pytest suite
+        run: pytest -v
+
+  deploy-databricks:
+    name: Deploy Notebooks & Job DAG
+    needs: quality-gate
+    runs-on: ubuntu-latest
+
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      DATABRICKS_USER: ${{ secrets.DATABRICKS_USER }}
+      DATABRICKS_JOB_ID: ${{ secrets.DATABRICKS_JOB_ID }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Databricks CLI
+        uses: databricks/setup-cli@main
+
+      - name: Verify Databricks CLI authentication
+        run: databricks current-user me --output json | python3 -c "import json, sys; print('Authenticated as workspace user:', json.load(sys.stdin).get('active'))"
+
+      - name: Sync notebooks to Databricks Workspace
+        run: |
+          set -euo pipefail
+          for nb in notebooks/*.ipynb; do
+            nb_name="$(basename "$nb" .ipynb)"
+            target="/Users/${DATABRICKS_USER}/${nb_name}"
+            echo "Deploying ${nb} -> ${target}"
+            databricks workspace import "${target}" \
+              --file "${nb}" \
+              --format JUPYTER \
+              --overwrite
+          done
+
+      - name: Update Databricks Job DAG (Workflow-as-Code)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+
+          user = os.environ["DATABRICKS_USER"]
+          job_id = int(os.environ["DATABRICKS_JOB_ID"])
+
+          with open("workflows/olist_lakehouse_job.json", "r", encoding="utf-8") as f:
+              raw = f.read().replace("${workspace.current_user.userName}", user)
+
+          settings = json.loads(raw)
+          settings.pop("parent_path", None)
+
+          payload = {
+              "job_id": job_id,
+              "new_settings": settings,
+          }
+          with open("/tmp/job_reset_payload.json", "w", encoding="utf-8") as out:
+              json.dump(payload, out)
+          PY
+
+          databricks jobs reset --json @/tmp/job_reset_payload.json
+          echo "Successfully updated Databricks Job ID ${DATABRICKS_JOB_ID}"
